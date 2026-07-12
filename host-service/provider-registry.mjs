@@ -96,6 +96,47 @@ const PROVIDERS = {
       sessionPath: "~/.codex/sessions",
     },
   },
+  droid: {
+    id: "droid",
+    label: "Droid",
+    runtimeSupported: true,
+    coderSessionSupported: true,
+    auth: {
+      supported: false,
+      startLoginSupported: false,
+    },
+    capabilities: {
+      interactiveSession: true,
+      resume: true,
+      fork: false,
+      permissionResponses: true,
+      historyImport: false,
+      interrupt: true,
+      workspacePolicy: true,
+      nativeArgs: true,
+      nativeCommands: false,
+      configOverrides: false,
+      search: false,
+      imageInput: false,
+      machineReadableStream: true,
+    },
+    controls: {
+      model: true,
+      reasoningEffort: true,
+      approvalPolicy: true,
+      sandboxMode: false,
+      dangerousMode: true,
+      additionalPaths: true,
+      searchEnabled: false,
+      imageInputEnabled: false,
+      nativeArgs: true,
+      nativeCommands: false,
+      configOverrides: false,
+    },
+    nativeConfig: {
+      settingsPath: "~/.factory/settings.json",
+    },
+  },
   "debug-fixture": {
     id: "debug-fixture",
     label: "Fake",
@@ -218,7 +259,7 @@ const PROVIDERS = {
   },
 };
 
-const PRODUCT_PROVIDER_IDS = Object.freeze(["claude", "codex"]);
+const PRODUCT_PROVIDER_IDS = Object.freeze(["claude", "codex", "droid"]);
 const DEBUG_FIXTURE_PROVIDER_IDS = Object.freeze(["debug-fixture"]);
 const DEBUG_LARGE_TOOL_SPILLOVER_PROVIDER_IDS = Object.freeze([
   "debug-large-tool-spillover",
@@ -230,6 +271,7 @@ const DEBUG_P135_CODEX_REPLAY_PROVIDER_IDS = Object.freeze([
 const PROVIDER_COMMAND_CONFIG_KEYS = Object.freeze({
   claude: "claude_command",
   codex: "codex_command",
+  droid: "droid_command",
 });
 
 function findModelCatalogEntry(models, modelId) {

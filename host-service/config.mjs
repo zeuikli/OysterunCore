@@ -131,6 +131,11 @@ const CODEX_MAX_REASONING_EFFORT_OPTIONS = Object.freeze([
   "high",
   "max",
 ]);
+const DROID_REASONING_EFFORT_OPTIONS = Object.freeze([
+  "low",
+  "medium",
+  "high",
+]);
 const CLAUDE_PERMISSION_MODE_OPTIONS = Object.freeze([
   "default",
   "plan",
@@ -277,6 +282,30 @@ const CODEX_MODEL_CATALOG = freezeModelCatalog([
   },
 ]);
 
+const DROID_MODEL_CATALOG = freezeModelCatalog([
+  {
+    id: "claude-sonnet-4-5-20250929",
+    reasoningEffortOptions: DROID_REASONING_EFFORT_OPTIONS,
+    defaultReasoningEffort: "medium",
+    isDefault: true,
+  },
+  {
+    id: "claude-opus-4-5-20251101",
+    reasoningEffortOptions: DROID_REASONING_EFFORT_OPTIONS,
+    defaultReasoningEffort: "medium",
+  },
+  {
+    id: "gpt-5-2025-08-07",
+    reasoningEffortOptions: DROID_REASONING_EFFORT_OPTIONS,
+    defaultReasoningEffort: "medium",
+  },
+  {
+    id: "factory-router",
+    reasoningEffortOptions: DROID_REASONING_EFFORT_OPTIONS,
+    defaultReasoningEffort: "medium",
+  },
+]);
+
 const DEBUG_FIXTURE_MODEL_CATALOG = freezeModelCatalog([
   {
     id: "0.5s",
@@ -318,6 +347,7 @@ const DEBUG_P135_CODEX_REPLAY_MODEL_CATALOG = freezeModelCatalog([
 const PROVIDER_MODEL_CATALOG = Object.freeze({
   claude: CLAUDE_MODEL_CATALOG,
   codex: CODEX_MODEL_CATALOG,
+  droid: DROID_MODEL_CATALOG,
   "debug-fixture": DEBUG_FIXTURE_MODEL_CATALOG,
   "debug-large-tool-spillover": Object.freeze([
     {
@@ -362,6 +392,14 @@ const DEFAULT_SESSION_DEFAULTS = Object.freeze({
     provider_args: [],
     provider_commands: [],
     provider_config_overrides: {},
+  }),
+  droid: Object.freeze({
+    model: "claude-sonnet-4-5-20250929",
+    reasoning_effort: "medium",
+    approval_policy: "low",
+    dangerous_mode: false,
+    image_input_enabled: false,
+    provider_args: [],
   }),
 });
 
@@ -494,6 +532,7 @@ const DEFAULT_CONFIG = Object.freeze({
   dashboard_password_hash: null,
   claude_command: null,
   codex_command: null,
+  droid_command: null,
   default_browse_path: null,
   show_hidden_files: true,
   notification_sound_web_enabled: true,
@@ -700,6 +739,14 @@ export function getProviderReasoningEffortOptions(providerId, modelId = null) {
       ? [...entry.reasoningEffortOptions]
       : [...CODEX_SAFE_REASONING_EFFORT_OPTIONS];
   }
+  if (providerId === "droid") {
+    const entry =
+      getProviderModelCatalogEntry(providerId, modelId) ||
+      getDefaultProviderModelCatalogEntry(providerId);
+    return entry
+      ? [...entry.reasoningEffortOptions]
+      : [...DROID_REASONING_EFFORT_OPTIONS];
+  }
   return [];
 }
 
@@ -713,6 +760,9 @@ export function getProviderPermissionModeOptions(providerId) {
 export function getProviderApprovalPolicyOptions(providerId) {
   if (providerId === "codex") {
     return [...CODEX_APPROVAL_POLICY_OPTIONS];
+  }
+  if (providerId === "droid") {
+    return ["off", "low", "medium", "high"];
   }
   return [];
 }
@@ -1170,6 +1220,9 @@ function migrateStaleSessionDefaults(sessionDefaults) {
   if (staleCodexDefaults.some((entry) => dataShapeEquals(next.codex, entry))) {
     next.codex = cloneValue(DEFAULT_SESSION_DEFAULTS.codex);
   }
+  // droid is a new provider with no legacy stale shapes to detect; always
+  // seed the current default block so migrated configs gain a droid entry.
+  next.droid = cloneValue(DEFAULT_SESSION_DEFAULTS.droid);
   return next;
 }
 
@@ -1763,6 +1816,10 @@ function normalizeConfig(config) {
     codex_command: normalizeProviderCommand(
       migratedCredentialConfig.codex_command,
       "codex"
+    ),
+    droid_command: normalizeProviderCommand(
+      migratedCredentialConfig.droid_command,
+      "droid"
     ),
     default_browse_path: normalizeDefaultBrowsePathConfigValue(
       migratedCredentialConfig.default_browse_path
