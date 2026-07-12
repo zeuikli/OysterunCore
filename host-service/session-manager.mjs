@@ -17,6 +17,7 @@ import { CodexAppServerAdapter } from "./adapters/codex-app-server-adapter.mjs";
 import { DebugFixtureProviderAdapter } from "./adapters/debug-fixture-provider-adapter.mjs";
 import { DebugLargeToolSpilloverProviderAdapter } from "./adapters/debug-large-tool-spillover-provider-adapter.mjs";
 import { DebugP135CodexReplayProviderAdapter } from "./adapters/debug-p135-codex-replay-provider-adapter.mjs";
+import { DroidAdapter } from "./adapters/droid-adapter.mjs";
 import { readConfig } from "./config.mjs";
 import {
   createProviderUnavailableError,
@@ -716,9 +717,16 @@ export class SessionManager extends EventEmitter {
     const debugP135CodexReplayAdapter =
       options.debugP135CodexReplayAdapter ||
       new DebugP135CodexReplayProviderAdapter();
+    const droidAdapter =
+      options.droidAdapter ||
+      new DroidAdapter({
+        getConfiguredCommand: () =>
+          getConfiguredProviderCommand(getCurrentConfig(), "droid"),
+      });
     this.adapters = new Map([
       [defaultAdapter.providerId, defaultAdapter],
       [codexAdapter.providerId, codexAdapter],
+      [droidAdapter.providerId, droidAdapter],
       [debugFixtureAdapter.providerId, debugFixtureAdapter],
       [
         debugLargeToolSpilloverAdapter.providerId,

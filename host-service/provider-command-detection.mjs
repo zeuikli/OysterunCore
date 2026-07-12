@@ -25,5 +25,6 @@ export function detectProviderCommands() {
   return {
     claude_command: detectProviderCommand("claude"),
     codex_command: detectProviderCommand("codex"),
+    droid_command: detectProviderCommand("droid"),
   };
 }
