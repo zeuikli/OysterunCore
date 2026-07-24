@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "fs";
 import { basename, dirname, join } from "path";
@@ -21,6 +22,13 @@ export const PORTABLE_SCHEDULER_STORAGE_OWNER =
 export const PORTABLE_SCHEDULER_RUNTIME_STATE_OWNER =
   "host_config_oysterun_sqlite_runtime";
 export const PORTABLE_SCHEDULER_FILE_VERSION = 1;
+
+function schedulerContractError(code, message, cause = null) {
+  const error = new Error(message);
+  error.code = code;
+  if (cause) error.cause = cause;
+  return error;
+}
 
 function nowIso(clock = () => new Date()) {
   const value = clock();
@@ -311,24 +319,47 @@ function readPortableFile(filePath) {
   if (!existsSync(filePath)) {
     return { version: PORTABLE_SCHEDULER_FILE_VERSION, schedulers: [] };
   }
-  const parsed = JSON.parse(readFileSync(filePath, "utf8"));
-  if (!isObjectRecord(parsed)) {
-    throw new Error(`${filePath} must contain a JSON object`);
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!isObjectRecord(parsed)) {
+      throw new Error(`${filePath} must contain a JSON object`);
+    }
+    if (parsed.version !== PORTABLE_SCHEDULER_FILE_VERSION) {
+      throw new Error(`${filePath} has unsupported version ${parsed.version}`);
+    }
+    if (!Array.isArray(parsed.schedulers)) {
+      throw new Error(`${filePath} schedulers must be an array`);
+    }
+    return parsed;
+  } catch (err) {
+    if (err?.code === "scheduler_portable_file_invalid") throw err;
+    throw schedulerContractError(
+      "scheduler_portable_file_invalid",
+      `Portable Scheduler file is invalid: ${err.message || String(err)}`,
+      err
+    );
   }
-  if (parsed.version !== PORTABLE_SCHEDULER_FILE_VERSION) {
-    throw new Error(`${filePath} has unsupported version ${parsed.version}`);
-  }
-  if (!Array.isArray(parsed.schedulers)) {
-    throw new Error(`${filePath} schedulers must be an array`);
-  }
-  return parsed;
 }
 
 function writePortableFile(filePath, payload) {
-  mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`);
-  renameSync(tmpPath, filePath);
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`);
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    throw schedulerContractError(
+      "scheduler_portable_file_write_failed",
+      `Could not write portable Scheduler file: ${err.message || String(err)}`,
+      err
+    );
+  } finally {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the mutation result or original write error.
+    }
+  }
 }
 
 function hasOwn(value, key) {
@@ -488,6 +519,14 @@ function normalizeBrowserRootProjectEntry(entry) {
   return {
     project_id: projectId,
     agent_folder: agentFolder,
+    status: normalizeOptionalString(entry.status),
+    conflict: entry.conflict === true,
+    diagnostics: Array.isArray(entry.diagnostics)
+      ? deepCloneJson(entry.diagnostics, "Browser Root project diagnostics")
+      : [],
+    markers: isObjectRecord(entry.markers)
+      ? deepCloneJson(entry.markers, "Browser Root project markers")
+      : {},
   };
 }
 
@@ -495,6 +534,8 @@ export class PortableSchedulerDefinitionStore {
   constructor({
     runtimeStore,
     getBrowserRootProjects = () => [],
+    getBrowserRootMutationProjects = getBrowserRootProjects,
+    refreshBrowserRootProjects = null,
     getProjectIndexGeneration = () => null,
     clock = () => new Date(),
   } = {}) {
@@ -503,6 +544,8 @@ export class PortableSchedulerDefinitionStore {
     }
     this.runtimeStore = runtimeStore;
     this.getBrowserRootProjects = getBrowserRootProjects;
+    this.getBrowserRootMutationProjects = getBrowserRootMutationProjects;
+    this.refreshBrowserRootProjects = refreshBrowserRootProjects;
     this.getProjectIndexGeneration = getProjectIndexGeneration;
     this.clock = clock;
     this.cachedSchedules = null;
@@ -518,8 +561,11 @@ export class PortableSchedulerDefinitionStore {
     this.cachedProjectIndexGeneration = null;
   }
 
-  getBrowserRootProjectFolders() {
-    const candidates = (this.getBrowserRootProjects() || []).map(
+  getBrowserRootProjectFolders({ mutation = false } = {}) {
+    const getProjects = mutation
+      ? this.getBrowserRootMutationProjects
+      : this.getBrowserRootProjects;
+    const candidates = (getProjects() || []).map(
       normalizeBrowserRootProjectEntry
     );
     const seen = new Set();
@@ -535,12 +581,39 @@ export class PortableSchedulerDefinitionStore {
   }
 
   assertBrowserRootProjectFolder(agentFolder) {
-    const realFolder = realpathSync(
-      normalizeRequiredString(agentFolder, "agentFolder")
+    const requestedFolder = normalizeRequiredString(agentFolder, "agentFolder");
+    let realFolder;
+    try {
+      realFolder = realpathSync(requestedFolder);
+    } catch (err) {
+      throw schedulerContractError(
+        "scheduler_browser_root_project_invalid",
+        "Scheduler project folder no longer exists or cannot be resolved",
+        err
+      );
+    }
+    const projects = this.getBrowserRootProjectFolders({ mutation: true });
+    const project = projects.find((entry) => entry.agent_folder === realFolder);
+    if (!project) {
+      throw schedulerContractError(
+        "scheduler_agent_folder_not_browser_root_project",
+        "Portable Scheduler creation requires a project under Default Browse Root"
+      );
+    }
+    if (project.conflict) {
+      throw schedulerContractError(
+        "scheduler_browser_root_project_conflict",
+        `Browser Root project id is ambiguous: ${project.project_id}`
+      );
+    }
+    const blockingDiagnostics = project.diagnostics.filter(
+      (diagnostic) => diagnostic?.feature !== "schedulers"
     );
-    const knownFolders = this.getBrowserRootProjectFolders();
-    if (!knownFolders.some((entry) => entry.agent_folder === realFolder)) {
-      throw new Error("scheduler_agent_folder_not_host_known");
+    if (project.status && project.status !== "ready" && blockingDiagnostics.length > 0) {
+      throw schedulerContractError(
+        "scheduler_browser_root_project_invalid",
+        `Browser Root project is invalid: ${project.project_id}`
+      );
     }
     return realFolder;
   }
@@ -585,7 +658,11 @@ export class PortableSchedulerDefinitionStore {
     });
   }
 
-  writeDefinitionsForFolder(agentFolder, definitions) {
+  writeDefinitionsForFolder(
+    agentFolder,
+    definitions,
+    { refreshProjectIndex = false } = {}
+  ) {
     const realFolder = this.assertBrowserRootProjectFolder(agentFolder);
     const filePath = getPortableSchedulersJsonPath(realFolder);
     writePortableFile(filePath, {
@@ -593,7 +670,21 @@ export class PortableSchedulerDefinitionStore {
       schedulers: definitions.map(serializePortableScheduleForFile),
     });
     this.invalidateScheduleCache();
-    return filePath;
+    let projectIndexReconciled = !refreshProjectIndex;
+    let projectIndexReconciliationError = null;
+    if (refreshProjectIndex && typeof this.refreshBrowserRootProjects === "function") {
+      try {
+        projectIndexReconciled =
+          this.refreshBrowserRootProjects({ agentFolder: realFolder }) === true;
+      } catch (err) {
+        projectIndexReconciliationError = err.message || String(err);
+      }
+    }
+    return {
+      file_path: filePath,
+      project_index_reconciled: projectIndexReconciled,
+      project_index_reconciliation_error: projectIndexReconciliationError,
+    };
   }
 
   normalizeDefinitionsForFolderToHostTimezone(
@@ -677,12 +768,18 @@ export class PortableSchedulerDefinitionStore {
         agentFolder,
         portableHash,
       });
+    const validationFailed =
+      definition.metadata?.portable_scheduler_validation_failed === true;
     const effectiveEnabled = definition.enabled === true;
-    const normalizedRule = normalizeScheduleRule(definition.schedule_rule, {
-      timezone: definition.timezone || definition.schedule_rule?.timezone,
-    });
+    const normalizedRule =
+      validationFailed && !isObjectRecord(definition.schedule_rule)
+        ? null
+        : normalizeScheduleRule(definition.schedule_rule, {
+            timezone:
+              definition.timezone || definition.schedule_rule?.timezone,
+          });
     const status =
-      definition.metadata?.portable_scheduler_validation_failed === true
+      validationFailed
         ? definition.status
         : !effectiveEnabled
         ? "paused"
@@ -699,9 +796,11 @@ export class PortableSchedulerDefinitionStore {
           })
         : null;
     const availabilityState = effectiveEnabled ? "active" : "paused";
-    const availabilityReason = effectiveEnabled
-      ? "Browser Root portable scheduler is enabled"
-      : "Browser Root portable scheduler is disabled";
+    const availabilityReason = validationFailed
+      ? "Browser Root portable scheduler is invalid"
+      : effectiveEnabled
+        ? "Browser Root portable scheduler is enabled"
+        : "Browser Root portable scheduler is disabled";
     return {
       id: definition.id,
       host_session_id: `portable:${agentFolder}`,
@@ -719,7 +818,7 @@ export class PortableSchedulerDefinitionStore {
         ...definition.metadata,
         source: "browser_root_project_schedulers_json",
         schedule_rule: normalizedRule,
-        timezone: normalizedRule.timezone,
+        timezone: normalizedRule?.timezone || null,
         target_binding: {
           kind: "setup_snapshot",
           agent_id: definition.agent_id,
@@ -815,6 +914,8 @@ export class PortableSchedulerDefinitionStore {
     const canonicalAgentFolder = this.assertBrowserRootProjectFolder(
       agentFolder
     );
+    const filePath = getPortableSchedulersJsonPath(canonicalAgentFolder);
+    const portableFileInitialized = !existsSync(filePath);
     const definition = normalizePortableScheduleForFile(
       {
         ...input,
@@ -828,19 +929,43 @@ export class PortableSchedulerDefinitionStore {
     if (existing.some((entry) => entry.id === definition.id)) {
       throw new Error(`portable scheduler already exists: ${definition.id}`);
     }
-    this.writeDefinitionsForFolder(canonicalAgentFolder, [
-      ...existing,
-      definition,
-    ]);
-    return this.definitionToSchedule(definition, {
+    const writeResult = this.writeDefinitionsForFolder(
+      canonicalAgentFolder,
+      [...existing, definition],
+      { refreshProjectIndex: portableFileInitialized }
+    );
+    const schedule = this.definitionToSchedule(definition, {
       agentFolder: canonicalAgentFolder,
     });
+    return {
+      ...schedule,
+      portable_file_initialized: portableFileInitialized,
+      portable_project_index_reconciled:
+        writeResult.project_index_reconciled,
+      portable_project_index_reconciliation_error:
+        writeResult.project_index_reconciliation_error,
+    };
   }
 
   updateSchedule(scheduleId, updates) {
     const existingSchedule = this.getSchedule(scheduleId);
     if (!existingSchedule) throw new Error("Host schedule not found");
     const agentFolder = existingSchedule.metadata.portable_agent_folder;
+    const requestedAgentFolder =
+      normalizeOptionalString(updates?.setup_snapshot?.agent_folder) ||
+      normalizeOptionalString(
+        updates?.metadata?.target_binding?.setup_snapshot?.agent_folder
+      );
+    if (requestedAgentFolder) {
+      const canonicalRequestedFolder =
+        this.assertBrowserRootProjectFolder(requestedAgentFolder);
+      if (canonicalRequestedFolder !== agentFolder) {
+        throw schedulerContractError(
+          "portable_scheduler_target_move_not_supported",
+          "Moving a portable Scheduler between Browser Root projects is not supported"
+        );
+      }
+    }
     const definitions = this.readDefinitionsForFolder(agentFolder);
     const index = definitions.findIndex((entry) => entry.id === scheduleId);
     if (index < 0) throw new Error("Host schedule not found");

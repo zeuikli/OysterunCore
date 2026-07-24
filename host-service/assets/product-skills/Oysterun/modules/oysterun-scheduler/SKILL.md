@@ -12,24 +12,26 @@ Canonical product skill source lives at `skills/oysterun-scheduler/`. The repo-l
 Use this module skill for normal product scheduler operations. It wraps the P86 product CLI contract:
 
 ```text
-oysterun scheduler <action> [options]
+$OYSTERUN_CLI_BIN scheduler <action> [options]
 ```
 
-The helper delegates to the same CLI surface:
+An external repo operator may use the generated helper, which delegates to the
+same CLI surface:
 
 ```bash
 node .codex/skills/Oysterun/modules/oysterun-scheduler/scripts/oysterun_scheduler.mjs list --host http://localhost:2322
 ```
 
-When Host injects this skill into a live session, the helper path is:
+When Host injects this skill into a live Claude or Codex session, always use:
 
 ```bash
-node .claude/skills/Oysterun/modules/oysterun-scheduler/scripts/oysterun_scheduler.mjs list
+$OYSTERUN_CLI_BIN scheduler list
 ```
 
 ## Commands
 
 - `list`
+- `create --prompt <text> --frequency daily --time HH:mm`
 - `create --session-ref <display-name> --prompt <text> --frequency daily --time HH:mm`
 - `get`
 - `update`
@@ -42,19 +44,40 @@ node .claude/skills/Oysterun/modules/oysterun-scheduler/scripts/oysterun_schedul
 
 For Host scheduler rows, `create` targets a portable outside-scheduler setup
 snapshot. In a live Host session, omit the target to use the current session's
-saved setup, or pass `--session-ref <display-name>` for another session. Use
+saved setup, or pass `--session-ref <display-name>` for another session. The
+resolved session agent folder must be a valid, non-conflicting project under
+the Host Default Browse Root. Use
 rule fields such as `--frequency daily --time HH:mm`, `--frequency weekly
 --weekdays monday,wednesday --time HH:mm`, or `--frequency once --run-at
 <ISO time>`. Do not use `--interval` for Host scheduler rows; use `chat loop
 create --interval ...` for in-session loops.
+
+## First Scheduler Initialization
+
+The Host owns first-file initialization. For a valid Browser Root project with
+no `.oysterun/schedulers.json`, run the normal create command:
+
+```bash
+$OYSTERUN_CLI_BIN scheduler create --prompt "..." --frequency daily --time 09:00
+```
+
+The Host validates Browser Root authority, copies the current session setup,
+and atomically creates the first portable Scheduler file. Do not manually
+create an empty Scheduler JSON file, write Host SQLite rows, or call a
+`/scheduler/*` endpoint to bootstrap the project.
+
+If create reports that the folder is not a Browser Root project, select or move
+the project under Default Browse Root and retry. If it reports a project
+collision or invalid portable file, resolve the stated conflict or repair the
+existing file; do not overwrite it with an empty schema.
 
 ## Scheduler Setup Snapshot Contract
 
 When creating or updating a Host scheduler, prefer an existing session config:
 
 ```bash
-node .claude/skills/Oysterun/modules/oysterun-scheduler/scripts/oysterun_scheduler.mjs create --prompt "..." --frequency daily --time 09:00
-node .claude/skills/Oysterun/modules/oysterun-scheduler/scripts/oysterun_scheduler.mjs create --session-ref "My Agent Session" --prompt "..." --frequency daily --time 09:00
+$OYSTERUN_CLI_BIN scheduler create --prompt "..." --frequency daily --time 09:00
+$OYSTERUN_CLI_BIN scheduler create --session-ref "My Agent Session" --prompt "..." --frequency daily --time 09:00
 ```
 
 Do not import Host scheduler internals, call `/scheduler/*` endpoints directly,
@@ -70,9 +93,10 @@ the injected binary:
 $OYSTERUN_CLI_BIN mail send --title "Report ready" --html-file data/latest_report.html
 ```
 
-Do not send markdown, auto-format, stdin, `--text`, `--body`, or raw HTML held
-only in an environment variable. Do not call Host `/mail/*` endpoints directly.
-The `.html` file extension is the Mail deliverable contract.
+For a durable report, do not send markdown, auto-format, stdin, `--text`,
+`--body`, or raw HTML held only in an environment variable. Do not call Host
+`/mail/*` endpoints directly. The `.html` file extension is the durable Mail
+report contract.
 
 If a route explicitly requires an explicit setup snapshot instead of a current
 or saved session, the snapshot must include the full provider runtime proof:
@@ -99,11 +123,14 @@ the persisted scheduler target is valid.
 
 Scheduler jobs that need to send Oysterun Mail should use the normal product
 Mail CLI, not a separate scheduler-only Mail stack. Inside a Host-injected
-scheduler/runtime environment, prefer:
+scheduler/runtime environment, a short non-report status may use:
 
 ```bash
 $OYSTERUN_CLI_BIN mail send --title "Digest ready" --text "Daily tracker finished"
 ```
+
+If the job produced a report, use the durable `.html` plus `--html-file`
+contract above instead of `--text`.
 
 The Host injects a scheduler-run scoped `mail:create` capability for Mail send
 only. The CLI preserves `OYSTERUN_SCHEDULE_ID`,

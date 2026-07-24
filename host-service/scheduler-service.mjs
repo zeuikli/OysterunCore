@@ -654,6 +654,8 @@ export class SchedulerService {
     mailStore = null,
     getHostOrigin = () => null,
     getBrowserRootProjects = () => [],
+    getBrowserRootMutationProjects = getBrowserRootProjects,
+    refreshBrowserRootProjects = null,
     getProjectIndexGeneration = () => null,
     portableDefinitionStore = null,
     clock = () => new Date(),
@@ -669,6 +671,8 @@ export class SchedulerService {
       new PortableSchedulerDefinitionStore({
         runtimeStore: store,
         getBrowserRootProjects,
+        getBrowserRootMutationProjects,
+        refreshBrowserRootProjects,
         getProjectIndexGeneration,
         clock,
       });
@@ -1036,6 +1040,12 @@ export class SchedulerService {
     );
     return {
       status: "created",
+      portable_file_initialized:
+        schedule.portable_file_initialized === true,
+      portable_project_index_reconciled:
+        schedule.portable_project_index_reconciled === true,
+      portable_project_index_reconciliation_error:
+        schedule.portable_project_index_reconciliation_error || null,
       schedule: this.serializeHostScheduleForDashboardUi(schedule),
       schedule_rule: normalized.scheduleRuleSummary,
     };
@@ -1301,6 +1311,12 @@ export class SchedulerService {
     );
     return {
       status: "created",
+      portable_file_initialized:
+        schedule.portable_file_initialized === true,
+      portable_project_index_reconciled:
+        schedule.portable_project_index_reconciled === true,
+      portable_project_index_reconciliation_error:
+        schedule.portable_project_index_reconciliation_error || null,
       schedule: this.serializeHostScheduleForApi(schedule),
       schedule_rule: normalized.scheduleRuleSummary,
     };

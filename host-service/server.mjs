@@ -3090,6 +3090,8 @@ const schedulerService = new SchedulerService({
   mailStore,
   getHostOrigin: getSchedulerMailHostOrigin,
   getBrowserRootProjects: listBrowserRootSchedulerProjects,
+  getBrowserRootMutationProjects: listBrowserRootSchedulerMutationProjects,
+  refreshBrowserRootProjects: refreshBrowserRootSchedulerProjects,
   getProjectIndexGeneration: () =>
     browserRootProjectIndex.getLifecycleState().generation,
 });
@@ -9714,6 +9716,32 @@ function listBrowserRootSchedulerProjects() {
     }));
 }
 
+function listBrowserRootSchedulerMutationProjects() {
+  return browserRootProjectIndex
+    .listProjects({ includeConflicts: true })
+    .map((project) => ({
+      project_id: project.project_id,
+      agent_folder: project.agent_folder,
+      status: project.status,
+      conflict: project.conflict === true,
+      diagnostics: project.diagnostics,
+      markers: project.markers,
+    }));
+}
+
+function refreshBrowserRootSchedulerProjects({ agentFolder }) {
+  const projectIndex = browserRootProjectIndex.refresh({
+    reason: "scheduler_portable_file_initialized",
+    rebuildWatchers: true,
+  });
+  return projectIndex.projects.some(
+    (project) =>
+      project.agent_folder === agentFolder &&
+      project.conflict !== true &&
+      project.markers?.schedulers?.present === true
+  );
+}
+
 function resolveDevFilePath(rawPath) {
   if (!rawPath || !rawPath.trim()) {
     throw new Error("path query param required");
@@ -14794,6 +14822,7 @@ const server = createServer(async (req, res) => {
       } catch (err) {
         return respond(res, getHostSchedulerCrudErrorStatus(err), {
           error: err.message,
+          reason: err.code || null,
           scheduler_command: "host_scheduler_ui",
         });
       }
