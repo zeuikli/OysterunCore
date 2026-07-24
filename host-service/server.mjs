@@ -93,6 +93,7 @@ import {
   listProviders,
   requireProvider,
 } from "./provider-registry.mjs";
+import { scanProviderPromptShortcuts } from "./provider-prompt-shortcuts.mjs";
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
 import {
   ProviderAuthManager,
@@ -8602,6 +8603,7 @@ function serializeProvider(provider, config = readConfig()) {
     capabilities: provider.capabilities,
     controls: provider.controls,
     native_config: provider.nativeConfig,
+    prompt_shortcuts: provider.promptShortcuts,
     provider_runtime_status: provider.providerRuntimeStatus || null,
     model_catalog_status: provider.modelCatalogStatus || null,
   };
@@ -14257,75 +14259,53 @@ const server = createServer(async (req, res) => {
       });
     }
 
-    // ── GET /agent/commands?agent_id=… ──────────────────────
-    // Read slash commands from .claude/commands/ in the agent folder
-    if (req.method === "GET" && path === "/agent/commands") {
+    // ── GET /agent/prompt-shortcuts?agent_id=…&session_id=… ─
+    if (req.method === "GET" && path === "/agent/prompt-shortcuts") {
       const agent_id = url.searchParams.get("agent_id");
       if (!agent_id) {
         return respond(res, 400, { error: "agent_id query param required" });
       }
-      if (!requireAgentCapability(claims, agent_id, "can_chat", res)) return;
-
       const sessionId = normalizeString(url.searchParams.get("session_id"));
-      const session = sessionId ? sessionManager.getSession(sessionId) : null;
-      let folder = null;
-      try {
-        folder = resolveAgentOperationFolder({
-          agentId: agent_id,
-          sessionId,
+      if (!sessionId) {
+        return respond(res, 400, { error: "session_id query param required" });
+      }
+      const session = requireSessionCapability(
+        claims,
+        sessionId,
+        "can_chat",
+        res
+      );
+      if (!session) return;
+      if (session.agentId !== agent_id) {
+        return respond(res, 400, {
+          error: "Session agent does not match requested agent",
         });
-      } catch {
-        folder = null;
       }
-      let providerId = session?.provider || null;
-      if (!providerId && folder && existsSync(folder)) {
-        try {
-          providerId = summarizeAgentConfig(folder).provider;
-        } catch {
-          providerId = null;
-        }
+      if (!session.cwd) {
+        return respond(res, 409, {
+          error: "Session working directory is unavailable",
+        });
       }
-      providerId = providerId || "claude";
-
-      if (providerId !== "claude") {
+      try {
+        const result = scanProviderPromptShortcuts({
+          agentFolder: session.cwd,
+          provider: session.provider || "claude",
+        });
         return respond(res, 200, {
           agent_id,
-          provider: providerId,
-          commands: [],
-          note: "Provider-native commands are only wired for Claude in Phase 1",
+          session_id: session.id,
+          provider: result.provider,
+          provider_supported: result.providerSupported,
+          prompt_root: result.promptRoot,
+          shortcuts: result.shortcuts,
+          conflicts: result.conflicts,
+          skipped: result.skipped,
+        });
+      } catch (err) {
+        return respond(res, 500, {
+          error: err.message || String(err),
         });
       }
-
-      if (!session) {
-        return respond(res, 200, {
-          agent_id,
-          provider: providerId,
-          commands: [],
-        });
-      }
-
-      const commandsDir = join(session.cwd, ".claude", "commands");
-      const commands = [];
-      try {
-        const files = readdirSync(commandsDir);
-        for (const file of files) {
-          if (!file.endsWith(".md")) continue;
-          const name = file.replace(/\.md$/, "");
-          try {
-            const content = readFileSync(join(commandsDir, file), "utf-8");
-            // Extract first line as title (strip # prefix)
-            const firstLine = content.split("\n").find((l) => l.trim()) || name;
-            const title = firstLine.replace(/^#+\s*/, "").trim();
-            commands.push({ name, title, file });
-          } catch {
-            commands.push({ name, title: name, file });
-          }
-        }
-      } catch {
-        // No commands directory
-      }
-
-      return respond(res, 200, { agent_id, provider: providerId, commands });
     }
 
     // ── GET /agent/provider-skill-status?agent_id=… ─────────

@@ -95,6 +95,7 @@ export type OysterunHostSessionStatus = {
   agent_id: string;
   session_id: string;
   session_name?: string | null;
+  provider: string;
   cwd?: string | null;
   active: boolean;
   alive: boolean;
@@ -141,17 +142,32 @@ export type OysterunRouteCViewportGeometryDiagnosticSample = {
   document_has_focus?: boolean;
 };
 
-export type OysterunRouteCAgentCommand = {
+export type OysterunRouteCPromptShortcut = {
   name: string;
   title?: string | null;
-  file?: string | null;
+  provider: string;
+  relative_path: string;
+  insert_path: string;
+  source: 'provider_prompt_file';
 };
 
-export type OysterunRouteCAgentCommandsResponse = {
+export type OysterunRouteCPromptShortcutsResponse = {
   agent_id: string;
+  session_id: string;
   provider: string;
-  commands: OysterunRouteCAgentCommand[];
-  note?: string;
+  provider_supported: boolean;
+  prompt_root: string | null;
+  shortcuts: OysterunRouteCPromptShortcut[];
+  conflicts: Array<{
+    name: string;
+    kept_relative_path: string;
+    omitted_relative_path: string;
+    reason: 'case_insensitive_name_conflict';
+  }>;
+  skipped: Array<{
+    relative_path: string;
+    reason: 'symlink';
+  }>;
 };
 
 export type OysterunRouteCProviderSkillStatusResponse = {
@@ -1723,25 +1739,33 @@ export function isOysterunRouteCCompactProvider(provider: unknown): boolean {
   return typeof provider === 'string' && provider.trim().toLocaleLowerCase() === 'codex';
 }
 
-export async function listOysterunRouteCAgentCommands(): Promise<OysterunRouteCAgentCommandsResponse> {
+export async function listOysterunRouteCPromptShortcuts(): Promise<OysterunRouteCPromptShortcutsResponse> {
+  const route = requiredHostSessionRoute();
   const status = await getOysterunRouteCHostSessionStatus();
   const agentId = status.agent_id.trim();
   if (!agentId) {
-    throw new Error('Route C slash command discovery requires a Host agent id.');
+    throw new Error('Route C prompt shortcut discovery requires a Host agent id.');
+  }
+  if (status.session_id !== route.sessionId) {
+    throw new Error('Route C prompt shortcut discovery returned mismatched session_id.');
   }
   const params = new URLSearchParams();
   params.set('agent_id', agentId);
-  const response = await hostJson<OysterunRouteCAgentCommandsResponse>(
-    `/agent/commands?${params.toString()}`,
+  params.set('session_id', route.sessionId);
+  const response = await hostJson<OysterunRouteCPromptShortcutsResponse>(
+    `/agent/prompt-shortcuts?${params.toString()}`,
     {
       method: 'GET',
     },
   );
   if (response.agent_id !== agentId) {
-    throw new Error('Route C slash command discovery returned mismatched agent_id.');
+    throw new Error('Route C prompt shortcut discovery returned mismatched agent_id.');
   }
-  if (!Array.isArray(response.commands)) {
-    throw new Error('Route C slash command discovery returned invalid commands.');
+  if (response.session_id !== route.sessionId) {
+    throw new Error('Route C prompt shortcut discovery returned mismatched session_id.');
+  }
+  if (!Array.isArray(response.shortcuts)) {
+    throw new Error('Route C prompt shortcut discovery returned invalid shortcuts.');
   }
   return response;
 }
@@ -1749,6 +1773,7 @@ export async function listOysterunRouteCAgentCommands(): Promise<OysterunRouteCA
 export async function getOysterunRouteCProviderSkillStatus(
   provider?: string | null,
 ): Promise<OysterunRouteCProviderSkillStatusResponse> {
+  const route = requiredHostSessionRoute();
   const status = await getOysterunRouteCHostSessionStatus();
   const agentId = status.agent_id.trim();
   if (!agentId) {
@@ -1756,7 +1781,9 @@ export async function getOysterunRouteCProviderSkillStatus(
   }
   const params = new URLSearchParams();
   params.set('agent_id', agentId);
-  const normalizedProvider = typeof provider === 'string' ? provider.trim() : '';
+  params.set('session_id', route.sessionId);
+  const normalizedProvider =
+    typeof provider === 'string' && provider.trim() ? provider.trim() : status.provider.trim();
   if (normalizedProvider) params.set('provider', normalizedProvider);
   const response = await hostJson<OysterunRouteCProviderSkillStatusResponse>(
     `/agent/provider-skill-status?${params.toString()}`,

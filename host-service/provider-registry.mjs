@@ -30,7 +30,7 @@ const PROVIDERS = {
       interrupt: true,
       workspacePolicy: true,
       nativeArgs: true,
-      nativeCommands: true,
+      nativeCommands: false,
       configOverrides: false,
       search: false,
       imageInput: true,
@@ -46,11 +46,14 @@ const PROVIDERS = {
       searchEnabled: false,
       imageInputEnabled: true,
       nativeArgs: true,
-      nativeCommands: true,
+      nativeCommands: false,
       configOverrides: false,
     },
-    nativeConfig: {
-      sessionCommandDir: ".claude/commands",
+    nativeConfig: {},
+    promptShortcuts: {
+      directory: ".claude/commands",
+      extension: ".md",
+      recursive: true,
     },
   },
   codex: {
@@ -94,6 +97,11 @@ const PROVIDERS = {
       authPath: "~/.codex/auth.json",
       configPath: "~/.codex/config.toml",
       sessionPath: "~/.codex/sessions",
+    },
+    promptShortcuts: {
+      directory: ".codex/prompts",
+      extension: ".md",
+      recursive: true,
     },
   },
   "debug-fixture": {
@@ -364,6 +372,9 @@ function decorateProvider(provider, options = {}) {
     capabilities: { ...provider.capabilities },
     controls: { ...provider.controls },
     nativeConfig: { ...provider.nativeConfig },
+    promptShortcuts: provider.promptShortcuts
+      ? { ...provider.promptShortcuts }
+      : null,
   };
 }
 

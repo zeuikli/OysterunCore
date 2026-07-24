@@ -26,8 +26,8 @@ import { useKeyDown } from '../../hooks/useKeyDown';
 import { onTabPress } from '../../utils/keyboard';
 import {
   getOysterunRouteCProviderSkillStatus,
-  listOysterunRouteCAgentCommands,
-  type OysterunRouteCAgentCommand,
+  listOysterunRouteCPromptShortcuts,
+  type OysterunRouteCPromptShortcut,
   type OysterunRouteCProviderSkillStatusResponse,
 } from '../../../oysterun/OysterunHostClient';
 import { sendOysterunMatrixMessage } from '../../../oysterun/OysterunSendAdapter';
@@ -46,7 +46,7 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   },
 };
 
-type RouteCSlashCommandSource = 'oysterun_builtin' | 'agent_self_defined' | 'oysterun_status';
+type RouteCSlashCommandSource = 'oysterun_builtin' | 'provider_prompt_file' | 'oysterun_status';
 
 type RouteCSlashCommandCandidate = {
   name: string;
@@ -71,12 +71,14 @@ const getRouteCAutocompleteOptionStyle = (active: boolean): CSSProperties => ({
   outline: 'none',
 });
 
-type RouteCAgentCommandsState = {
+type RouteCSlashSourcesState = {
   provider: string | null;
-  commands: OysterunRouteCAgentCommand[];
-  status: 'idle' | 'loading' | 'loaded' | 'error';
+  promptShortcuts: OysterunRouteCPromptShortcut[];
+  promptStatus: 'idle' | 'loading' | 'loaded' | 'error';
+  promptErrorMessage?: string;
   providerSkillStatus: OysterunRouteCProviderSkillStatusResponse | null;
-  errorMessage?: string;
+  providerSkillStatusState: 'idle' | 'loading' | 'loaded' | 'error';
+  providerSkillErrorMessage?: string;
 };
 
 const ROUTE_C_LOOP_COMMAND: RouteCSlashCommandCandidate = {
@@ -164,16 +166,26 @@ const routeCCommandMatchesQuery = (
   return terms.every((term) => searchText.includes(term.replace(/[_/.-]+/g, ' ')));
 };
 
-const toRouteCSelfDefinedCandidate = (
-  command: OysterunRouteCAgentCommand
+const getRouteCRejectedReasonMessage = (
+  result: PromiseSettledResult<unknown>,
+  fallback: string
+): string | undefined => {
+  if (result.status !== 'rejected') return undefined;
+  if (result.reason instanceof Error) return result.reason.message;
+  return String(result.reason || fallback);
+};
+
+const toRouteCPromptShortcutCandidate = (
+  shortcut: OysterunRouteCPromptShortcut
 ): RouteCSlashCommandCandidate | undefined => {
-  const normalizedName = normalizeRouteCSlashCommandName(command.name);
+  const normalizedName = normalizeRouteCSlashCommandName(shortcut.name);
   if (!normalizedName) return undefined;
   return {
     name: normalizedName,
     displayName: `/${normalizedName}`,
-    description: command.title?.trim() || 'Agent self-defined command.',
-    source: 'agent_self_defined',
+    description: shortcut.title?.trim() || 'Insert provider prompt file.',
+    source: 'provider_prompt_file',
+    insertText: shortcut.insert_path,
   };
 };
 
@@ -188,20 +200,22 @@ export function CommandAutocomplete({
   const commands = useCommands(mx, room);
   const commandNames = useMemo(() => Object.keys(commands) as Command[], [commands]);
   const normalizedQuery = query.text.trim().toLocaleLowerCase();
-  const [routeCAgentCommandsState, setRouteCAgentCommandsState] =
-    useState<RouteCAgentCommandsState>({
-      provider: null,
-      commands: [],
-      status: 'idle',
-      providerSkillStatus: null,
-    });
+  const [routeCSlashSourcesState, setRouteCSlashSourcesState] = useState<RouteCSlashSourcesState>({
+    provider: null,
+    promptShortcuts: [],
+    promptStatus: 'idle',
+    providerSkillStatus: null,
+    providerSkillStatusState: 'idle',
+  });
   const {
     provider: routeCProvider,
-    commands: routeCAgentCommands,
-    status: routeCAgentCommandStatus,
+    promptShortcuts: routeCPromptShortcuts,
+    promptStatus: routeCPromptStatus,
+    promptErrorMessage: routeCPromptErrorMessage,
     providerSkillStatus: routeCProviderSkillStatus,
-    errorMessage: routeCCommandErrorMessage,
-  } = routeCAgentCommandsState;
+    providerSkillStatusState: routeCProviderSkillStatusState,
+    providerSkillErrorMessage: routeCProviderSkillErrorMessage,
+  } = routeCSlashSourcesState;
   const [selectedRouteCIndex, setSelectedRouteCIndex] = useState(0);
   const routeCKeyboardFocusIndexRef = useRef<number | null>(null);
   const routeCLocalActionInFlightRef = useRef(false);
@@ -230,43 +244,47 @@ export function CommandAutocomplete({
 
   useEffect(() => {
     if (!routeCActiveTokenMode) {
-      setRouteCAgentCommandsState({
+      setRouteCSlashSourcesState({
         provider: null,
-        commands: [],
-        status: 'idle',
+        promptShortcuts: [],
+        promptStatus: 'idle',
         providerSkillStatus: null,
+        providerSkillStatusState: 'idle',
       });
       return undefined;
     }
 
     let canceled = false;
-    setRouteCAgentCommandsState((current) => ({
+    setRouteCSlashSourcesState((current) => ({
       provider: current.provider,
-      commands: current.commands,
-      status: 'loading',
+      promptShortcuts: current.promptShortcuts,
+      promptStatus: 'loading',
       providerSkillStatus: current.providerSkillStatus,
+      providerSkillStatusState: 'loading',
     }));
-    listOysterunRouteCAgentCommands()
-      .then(async (response) => {
-        const providerSkillStatus = await getOysterunRouteCProviderSkillStatus(response.provider);
-        if (canceled) return;
-        setRouteCAgentCommandsState({
-          provider: response.provider,
-          commands: response.commands,
-          status: 'loaded',
-          providerSkillStatus,
-        });
-      })
-      .catch((err: unknown) => {
-        if (canceled) return;
-        setRouteCAgentCommandsState({
-          provider: null,
-          commands: [],
-          status: 'error',
-          providerSkillStatus: null,
-          errorMessage: err instanceof Error ? err.message : String(err),
-        });
+    Promise.allSettled([
+      listOysterunRouteCPromptShortcuts(),
+      getOysterunRouteCProviderSkillStatus(),
+    ]).then(([promptResult, skillResult]) => {
+      if (canceled) return;
+      const promptResponse = promptResult.status === 'fulfilled' ? promptResult.value : null;
+      const providerSkillStatus = skillResult.status === 'fulfilled' ? skillResult.value : null;
+      setRouteCSlashSourcesState({
+        provider: promptResponse?.provider || providerSkillStatus?.provider || null,
+        promptShortcuts: promptResponse?.shortcuts || [],
+        promptStatus: promptResult.status === 'fulfilled' ? 'loaded' : 'error',
+        promptErrorMessage: getRouteCRejectedReasonMessage(
+          promptResult,
+          'Could not read provider prompt files.'
+        ),
+        providerSkillStatus,
+        providerSkillStatusState: skillResult.status === 'fulfilled' ? 'loaded' : 'error',
+        providerSkillErrorMessage: getRouteCRejectedReasonMessage(
+          skillResult,
+          'Could not check provider skill status.'
+        ),
       });
+    });
     return () => {
       canceled = true;
     };
@@ -274,7 +292,7 @@ export function CommandAutocomplete({
 
   const routeCBuiltInCandidates = useMemo(() => {
     if (!routeCActiveTokenMode) return [];
-    if (routeCAgentCommandStatus === 'loading' || routeCAgentCommandStatus === 'idle') {
+    if (routeCProviderSkillStatusState === 'loading' || routeCProviderSkillStatusState === 'idle') {
       return [
         {
           name: 'oysterun_skill_status_loading',
@@ -285,12 +303,12 @@ export function CommandAutocomplete({
         },
       ];
     }
-    if (routeCAgentCommandStatus === 'error') {
+    if (routeCProviderSkillStatusState === 'error') {
       return [
         {
           name: 'oysterun_skill_status_error',
           displayName: 'Oysterun commands unavailable',
-          description: routeCCommandErrorMessage || 'Could not check provider skill status.',
+          description: routeCProviderSkillErrorMessage || 'Could not check provider skill status.',
           source: 'oysterun_status' as const,
           disabled: true,
         },
@@ -335,38 +353,53 @@ export function CommandAutocomplete({
     return candidates.filter((candidate) => routeCCommandMatchesQuery(candidate, normalizedQuery));
   }, [
     normalizedQuery,
-    routeCAgentCommandStatus,
-    routeCCommandErrorMessage,
     routeCActiveTokenMode,
     routeCProvider,
+    routeCProviderSkillErrorMessage,
     routeCProviderSkillStatus,
+    routeCProviderSkillStatusState,
   ]);
 
-  const routeCSelfDefinedCandidates = useMemo(() => {
+  const routeCPromptCandidates = useMemo(() => {
     if (!routeCActiveTokenMode) return [];
-    if (routeCProvider?.trim().toLocaleLowerCase() !== 'claude') return [];
-    if (
-      !routeCProviderSkillStatus?.installed ||
-      !routeCProviderSkillStatus.ownership_marker_valid
-    ) {
-      return [];
+    if (routeCPromptStatus === 'loading' || routeCPromptStatus === 'idle') {
+      return [
+        {
+          name: 'provider_prompt_shortcuts_loading',
+          displayName: 'Loading prompt files...',
+          description: 'Checking the current agent folder prompt files.',
+          source: 'oysterun_status' as const,
+          disabled: true,
+        },
+      ];
     }
-    return routeCAgentCommands
-      .map(toRouteCSelfDefinedCandidate)
+    if (routeCPromptStatus === 'error') {
+      return [
+        {
+          name: 'provider_prompt_shortcuts_error',
+          displayName: 'Prompt files unavailable',
+          description: routeCPromptErrorMessage || 'Could not read provider prompt files.',
+          source: 'oysterun_status' as const,
+          disabled: true,
+        },
+      ];
+    }
+    return routeCPromptShortcuts
+      .map(toRouteCPromptShortcutCandidate)
       .filter((candidate): candidate is RouteCSlashCommandCandidate => Boolean(candidate))
       .filter((candidate) => !ROUTE_C_BUILT_IN_COMMAND_NAMES.has(candidate.name))
       .filter((candidate) => routeCCommandMatchesQuery(candidate, normalizedQuery));
   }, [
     normalizedQuery,
     routeCActiveTokenMode,
-    routeCAgentCommands,
-    routeCProvider,
-    routeCProviderSkillStatus,
+    routeCPromptErrorMessage,
+    routeCPromptShortcuts,
+    routeCPromptStatus,
   ]);
 
   const routeCSelectableCandidates = useMemo(
-    () => [...routeCBuiltInCandidates, ...routeCSelfDefinedCandidates],
-    [routeCBuiltInCandidates, routeCSelfDefinedCandidates]
+    () => [...routeCBuiltInCandidates, ...routeCPromptCandidates],
+    [routeCBuiltInCandidates, routeCPromptCandidates]
   );
   const routeCEnabledCandidates = useMemo(
     () => routeCSelectableCandidates.filter((candidate) => !candidate.disabled),
@@ -525,10 +558,7 @@ export function CommandAutocomplete({
       <AutocompleteMenu
         headerContent={
           <Box grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Route C Commands</Text>
-            <Text size="T200" priority="300">
-              Oysterun commands only
-            </Text>
+            <Text size="L400">Commands and Prompts</Text>
           </Box>
         }
         requestClose={requestClose}
@@ -565,12 +595,14 @@ export function CommandAutocomplete({
                 enabledIndex >= 0 ? String(enabledIndex) : undefined
               }
               data-oysterun-routec-slash-command-disabled={String(Boolean(candidate.disabled))}
-              data-oysterun-routec-provider-skill-status={routeCAgentCommandsState.status}
+              data-oysterun-routec-provider-skill-status={
+                routeCSlashSourcesState.providerSkillStatusState
+              }
               data-oysterun-routec-provider-skill-installed={String(
-                Boolean(routeCAgentCommandsState.providerSkillStatus?.installed)
+                Boolean(routeCSlashSourcesState.providerSkillStatus?.installed)
               )}
               data-oysterun-routec-provider-skill-owned={String(
-                Boolean(routeCAgentCommandsState.providerSkillStatus?.ownership_marker_valid)
+                Boolean(routeCSlashSourcesState.providerSkillStatus?.ownership_marker_valid)
               )}
               data-oysterun-routec-provider-skill-helper={
                 candidate.insertText
@@ -582,7 +614,7 @@ export function CommandAutocomplete({
                   ? ROUTE_C_LOCAL_PROVIDER_SKILL_INSTALL_COMMAND_CONTRACT
                   : undefined
               }
-              data-oysterun-routec-runtime-provider={routeCAgentCommandsState.provider ?? undefined}
+              data-oysterun-routec-runtime-provider={routeCSlashSourcesState.provider ?? undefined}
               data-oysterun-routec-p185-stale-range-guard={
                 OYSTERUN_P185_STALE_AUTOCOMPLETE_RANGE_GUARD
               }
@@ -624,14 +656,14 @@ export function CommandAutocomplete({
             </MenuItem>
           );
         })}
-        {routeCSelfDefinedCandidates.length > 0 && (
+        {routeCPromptCandidates.length > 0 && (
           <Box style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}>
             <Text size="T200" priority="300">
-              Self-Defined Commands
+              Prompt Files
             </Text>
           </Box>
         )}
-        {routeCSelfDefinedCandidates.map((candidate) => {
+        {routeCPromptCandidates.map((candidate) => {
           const active = selectedRouteCCandidate
             ? getRouteCCommandKey(selectedRouteCCandidate) === getRouteCCommandKey(candidate)
             : false;
@@ -645,18 +677,21 @@ export function CommandAutocomplete({
               as="button"
               radii="300"
               style={getRouteCAutocompleteOptionStyle(active)}
+              aria-disabled={candidate.disabled || undefined}
               aria-selected={active}
               data-testid="oysterun-routec-slash-command-option"
               data-oysterun-routec-slash-command={candidate.name}
               data-oysterun-routec-slash-command-source={candidate.source}
+              data-oysterun-routec-slash-command-insert-text={candidate.insertText}
               data-oysterun-routec-slash-command-active={String(active)}
               data-oysterun-routec-slash-command-enabled-index={String(enabledIndex)}
-              data-oysterun-routec-runtime-provider={routeCAgentCommandsState.provider ?? undefined}
-              data-oysterun-routec-agent-command-status={routeCAgentCommandsState.status}
+              data-oysterun-routec-runtime-provider={routeCSlashSourcesState.provider ?? undefined}
+              data-oysterun-routec-prompt-shortcut-status={routeCSlashSourcesState.promptStatus}
               data-oysterun-routec-p185-stale-range-guard={
                 OYSTERUN_P185_STALE_AUTOCOMPLETE_RANGE_GUARD
               }
               onMouseEnter={() => {
+                if (candidate.disabled) return;
                 const nextIndex = routeCEnabledCandidates.findIndex(
                   (enabledCandidate) =>
                     getRouteCCommandKey(enabledCandidate) === getRouteCCommandKey(candidate)
@@ -664,6 +699,7 @@ export function CommandAutocomplete({
                 setSelectedRouteCIndex(Math.max(0, nextIndex));
               }}
               onFocus={() => {
+                if (candidate.disabled) return;
                 const nextIndex = routeCEnabledCandidates.findIndex(
                   (enabledCandidate) =>
                     getRouteCCommandKey(enabledCandidate) === getRouteCCommandKey(candidate)
@@ -671,9 +707,9 @@ export function CommandAutocomplete({
                 setSelectedRouteCIndex(Math.max(0, nextIndex));
               }}
               onKeyDown={(evt: ReactKeyboardEvent<HTMLButtonElement>) =>
-                onTabPress(evt, () => handleAutocomplete(candidate))
+                onTabPress(evt, () => !candidate.disabled && handleAutocomplete(candidate))
               }
-              onClick={() => handleAutocomplete(candidate)}
+              onClick={() => !candidate.disabled && handleAutocomplete(candidate)}
             >
               <Box
                 style={{ padding: `${config.space.S300} 0` }}

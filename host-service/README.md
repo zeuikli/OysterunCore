@@ -178,7 +178,7 @@ by `config.debug.json`; see `docs/routec/dev/login_expire_logic.md`.
 | -------------------------------------- | -------------------------------------------------------------- |
 | `GET /agent/config`                    | Agent access required                                          |
 | `PUT /agent/config`                    | `can_manage_config`                                            |
-| `GET /agent/commands`                  | `can_chat`                                                     |
+| `GET /agent/prompt-shortcuts`          | `can_chat`                                                     |
 | `GET /session/history`                 | `can_chat`                                                     |
 | `POST /session/send`                   | `can_chat`                                                     |
 | `GET /session/messages`                | `can_chat`                                                     |
@@ -255,12 +255,18 @@ Invalidates the dashboard session token.
 
 #### `GET /providers`
 
-Returns the current provider registry, including capabilities, controls, and native config hints.
+Returns the current provider registry, including adapter capabilities, exposed
+controls, native config hints, and prompt shortcut metadata.
 
 Current provider differences that matter:
 
-- Claude supports native command discovery from `.claude/commands` and image input.
+- Claude supports image input and reads composer prompt shortcuts recursively
+  from the current agent folder's `.claude/commands`.
 - Codex supports `sandbox_mode`, provider config overrides, search, image input, interrupt, and app-server thread resume.
+- Codex reads composer prompt shortcuts recursively from the current agent
+  folder's `.codex/prompts`.
+- Prompt shortcuts insert `@` file references. Neither provider advertises
+  provider-native command execution or a native-command UI control.
 
 Representative response shape:
 
@@ -272,8 +278,16 @@ Representative response shape:
       "runtime_supported": true,
       "capabilities": {
         "resume": true,
-        "nativeCommands": true,
+        "nativeCommands": false,
         "imageInput": true
+      },
+      "controls": {
+        "nativeCommands": false
+      },
+      "prompt_shortcuts": {
+        "directory": ".claude/commands",
+        "extension": ".md",
+        "recursive": true
       }
     },
     {
@@ -284,10 +298,17 @@ Representative response shape:
         "interrupt": true,
         "search": true,
         "imageInput": true,
-        "configOverrides": true
+        "configOverrides": true,
+        "nativeCommands": false
       },
       "controls": {
-        "sandboxMode": false
+        "sandboxMode": false,
+        "nativeCommands": false
+      },
+      "prompt_shortcuts": {
+        "directory": ".codex/prompts",
+        "extension": ".md",
+        "recursive": true
       },
       "native_config": {
         "authPath": "~/.codex/auth.json",
@@ -393,9 +414,18 @@ Representative request:
 }
 ```
 
-#### `GET /agent/commands?agent_id=<id>`
+#### `GET /agent/prompt-shortcuts?agent_id=<id>&session_id=<id>`
 
-Lists slash commands discovered from `.claude/commands/*.md` in the agent folder. Response also includes the resolved provider.
+Lists composer prompt-file shortcuts recursively from the current live
+session's provider folder:
+
+```text
+Claude -> <session.cwd>/.claude/commands/**/*.md
+Codex  -> <session.cwd>/.codex/prompts/**/*.md
+```
+
+The response includes provider-relative `@` insertion paths. These are
+composer shortcuts, not provider-native command executions.
 
 ### Session lifecycle endpoints
 
