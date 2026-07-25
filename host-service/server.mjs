@@ -9345,6 +9345,8 @@ const WEBSITE_PASSWORD_NOT_CONFIGURED_OWNER_COPY = [
 
 const WEBSITE_UNAVAILABLE_MESSAGES = Object.freeze({
   agent_folder_missing: "Agent folder is not known to this Host.",
+  session_folder_outside_browser_root:
+    "Website is available only for agents in the Browser Root.",
   browser_root_project_not_found:
     "No matching project exists in the first level of Default Browse Root.",
   web_config_missing: "Agent website config is missing.",
@@ -9366,14 +9368,35 @@ function resolveSessionWebsiteProjectFolder(session) {
   if (!agentId) {
     throw new Error("Session agent_id is required for Website settings");
   }
+  const sessionFolder = normalizeString(session?.cwd);
+  if (!sessionFolder) {
+    const err = new Error(
+      "Website settings require a Session folder in Default Browse Root."
+    );
+    err.code = "session_folder_outside_browser_root";
+    throw err;
+  }
   try {
-    return browserRootProjectIndex.resolveProjectFolder(agentId);
+    const project = browserRootProjectIndex.resolveWebsiteProjectForFolder(
+      sessionFolder
+    );
+    if (project.project_id !== agentId) {
+      const err = new Error(
+        `Session folder Browser Root project ${project.project_id} does not match ${agentId}.`
+      );
+      err.code = "session_folder_outside_browser_root";
+      throw err;
+    }
+    return project.agent_folder;
   } catch (err) {
+    if (err?.code === "session_folder_outside_browser_root") {
+      throw err;
+    }
     if (err?.code === "browser_root_project_not_found") {
       const wrapped = new Error(
-        `Website settings require a first-level Default Browse Root project for ${agentId}. Move or copy the project into Default Browse Root, then retry.`
+        "Website is available only for agents in the Browser Root."
       );
-      wrapped.code = err.code;
+      wrapped.code = "session_folder_outside_browser_root";
       throw wrapped;
     }
     if (err?.code === "browser_root_project_id_collision") {
@@ -10415,15 +10438,19 @@ function buildSessionWebsiteMetadata(session) {
       session?.agentId || null,
       websiteProjectFolder
     );
+    metadata.browser_root_authorized = true;
   } catch (err) {
     metadata = buildUnavailableWebsiteMetadata(session?.agentId || null, {
       reason:
         err?.code === "browser_root_project_id_collision"
           ? "project_id_conflict"
+          : err?.code === "session_folder_outside_browser_root"
+          ? "session_folder_outside_browser_root"
           : err?.code === "browser_root_project_not_found"
           ? "browser_root_project_not_found"
           : "unavailable",
     });
+    metadata.browser_root_authorized = false;
   }
   return metadata;
 }
@@ -10431,16 +10458,72 @@ function buildSessionWebsiteMetadata(session) {
 function buildBrowserRootWebsiteMetadataForClaims(agentId, claims = null) {
   try {
     const folder = browserRootProjectIndex.resolveProjectFolder(agentId);
-    return buildAgentWebsiteMetadataForClaims(agentId, folder, claims);
+    return {
+      ...buildAgentWebsiteMetadataForClaims(agentId, folder, claims),
+      browser_root_authorized: true,
+    };
   } catch (err) {
-    return buildUnavailableWebsiteMetadata(agentId, {
-      reason:
-        err?.code === "browser_root_project_id_collision"
-          ? "project_id_conflict"
-          : err?.code === "browser_root_project_not_found"
-          ? "browser_root_project_not_found"
-          : "unavailable",
-    });
+    return {
+      ...buildUnavailableWebsiteMetadata(agentId, {
+        reason:
+          err?.code === "browser_root_project_id_collision"
+            ? "project_id_conflict"
+            : err?.code === "browser_root_project_not_found"
+            ? "browser_root_project_not_found"
+            : "unavailable",
+      }),
+      browser_root_authorized: false,
+    };
+  }
+}
+
+function buildFolderWebsiteMetadataForClaims(
+  folderPath,
+  claims = null,
+  expectedAgentId = null
+) {
+  const fallbackAgentId = deriveBrowserRootProjectId(basename(folderPath));
+  try {
+    const project =
+      browserRootProjectIndex.resolveWebsiteProjectForFolder(folderPath);
+    if (
+      expectedAgentId &&
+      project.project_id !== normalizeString(expectedAgentId)
+    ) {
+      const mismatch = new Error(
+        "Session folder does not match the Browser Root project identity"
+      );
+      mismatch.code = "session_folder_outside_browser_root";
+      throw mismatch;
+    }
+    return {
+      agent_id: project.project_id,
+      website: {
+        ...buildAgentWebsiteMetadataForClaims(
+          project.project_id,
+          project.agent_folder,
+          claims
+        ),
+        browser_root_authorized: true,
+        browser_root_initialized:
+          project.browser_root_initialized !== false,
+        browser_root_initializable:
+          project.browser_root_initializable === true,
+      },
+    };
+  } catch (err) {
+    return {
+      agent_id: fallbackAgentId,
+      website: {
+        ...buildUnavailableWebsiteMetadata(fallbackAgentId, {
+          reason:
+            err?.code === "browser_root_project_id_collision"
+              ? "project_id_conflict"
+              : "session_folder_outside_browser_root",
+        }),
+        browser_root_authorized: false,
+      },
+    };
   }
 }
 
@@ -10695,7 +10778,20 @@ function persistBrowserRootWebsiteSettings({
   const updates = normalizeWebsiteConfigUpdates(body);
   let folder;
   try {
-    folder = browserRootProjectIndex.resolveProjectFolder(normalizedAgentId);
+    if (requestedFolder) {
+      const project =
+        browserRootProjectIndex.resolveWebsiteProjectForFolder(requestedFolder);
+      if (project.project_id !== normalizedAgentId) {
+        const err = new Error(
+          "Requested website folder does not match Browser Root project identity"
+        );
+        err.code = "session_folder_outside_browser_root";
+        throw err;
+      }
+      folder = project.agent_folder;
+    } else {
+      folder = browserRootProjectIndex.resolveProjectFolder(normalizedAgentId);
+    }
   } catch (err) {
     if (
       allowMissingDisabledNoop &&
@@ -10714,13 +10810,6 @@ function persistBrowserRootWebsiteSettings({
     }
     throw err;
   }
-  if (
-    requestedFolder &&
-    realpathSync(requestedFolder) !== realpathSync(folder)
-  ) {
-    throw new Error("Requested website folder does not match Browser Root authority");
-  }
-
   const existing = readAgentConfigLayers(folder);
   const effectiveAccess = updates.web_access || existing.web.access || "owner_only";
   const effectivePassword = updates.web_password || existing.web.password || "";
@@ -14017,13 +14106,11 @@ const server = createServer(async (req, res) => {
           folderPath,
           providerOverride ? { provider: providerOverride } : {}
         );
-        const websiteAgentId = deriveBrowserRootProjectId(
-          basename(summary.folderPath)
-        );
-        const website = buildBrowserRootWebsiteMetadataForClaims(
-          websiteAgentId,
+        const websiteAuthority = buildFolderWebsiteMetadataForClaims(
+          summary.folderPath,
           claims
         );
+        const website = websiteAuthority.website;
         return respond(res, 200, {
           agent_folder: summary.folderPath,
           hasConfig: summary.hasConfig,
@@ -14047,6 +14134,8 @@ const server = createServer(async (req, res) => {
           imageInputEnabled: resolved.runtime.imageInputEnabled === true,
           webAccess: website.access || "owner_only",
           webEnabled: website.enabled === true,
+          websiteAgentId: websiteAuthority.agent_id,
+          websiteEligible: website.browser_root_authorized === true,
           notifications: serializeAgentNotificationConfig(
             resolved.layers.notifications
           ),
@@ -14115,10 +14204,11 @@ const server = createServer(async (req, res) => {
         if (!checkAgentAccess(claims, agent_id, res)) return;
         const summary = summarizeAgentConfig(folder);
         const resolved = resolveAgentRuntimeConfig(folder);
-        const website = buildBrowserRootWebsiteMetadataForClaims(
-          agent_id,
-          claims
-        );
+        const website = buildFolderWebsiteMetadataForClaims(
+          summary.folderPath,
+          claims,
+          agent_id
+        ).website;
         return respond(res, 200, {
           agent_id,
           agent_folder: summary.folderPath,
@@ -14268,8 +14358,8 @@ const server = createServer(async (req, res) => {
           websiteMutation = persistBrowserRootWebsiteSettings({
             agentId: agent_id,
             body: splitConfig.website,
+            requestedFolder: folder,
             initialize: splitConfig.website.web_enabled === true,
-            allowMissingDisabledNoop: true,
           });
         }
       } catch (err) {
@@ -14281,8 +14371,12 @@ const server = createServer(async (req, res) => {
       return respond(res, 200, {
         status: "updated",
         config: result.config,
-        website: websiteMutation?.website ||
-          buildBrowserRootWebsiteMetadataForClaims(agent_id, claims),
+        website: websiteMutation?.website
+          ? {
+              ...websiteMutation.website,
+              browser_root_authorized: true,
+            }
+          : buildFolderWebsiteMetadataForClaims(folder, claims, agent_id).website,
         website_config_mutated: websiteMutation?.config_mutated === true,
       });
     }
@@ -15136,20 +15230,6 @@ const server = createServer(async (req, res) => {
             telegramSessionConfigRequest
           )
         );
-      } catch (err) {
-        return respond(res, 400, { error: err.message });
-      }
-      try {
-        if (hasWebsiteConfigUpdate(body)) {
-          persistBrowserRootWebsiteSettings({
-          agentId: agent_id,
-          body,
-            initialize:
-              hasAgentWebEnabledRequest(body) &&
-              normalizeAgentWebEnabled(body.web_enabled ?? body.webEnabled),
-            allowMissingDisabledNoop: true,
-          });
-        }
       } catch (err) {
         return respond(res, 400, { error: err.message });
       }
@@ -17000,9 +17080,13 @@ const server = createServer(async (req, res) => {
         ) {
           return;
         }
+        const websiteProjectFolder = hasWebsiteRequest
+          ? resolveSessionWebsiteProjectFolder(session)
+          : null;
         const websiteMutation = hasWebsiteRequest
           ? persistBrowserRootWebsiteSettings({
               agentId: session.agentId,
+              requestedFolder: websiteProjectFolder,
               body: {
                 ...(hasWebAccessRequest ? { web_access: nextWebAccess } : {}),
                 ...(hasWebsiteEnabledRequest
@@ -17959,20 +18043,6 @@ const server = createServer(async (req, res) => {
 
       const sessionRuntimeCapabilities =
         resolveRuntimeCapabilitiesForSessionStart(resolved.config, body);
-      try {
-        if (hasWebsiteConfigUpdate(body)) {
-          persistBrowserRootWebsiteSettings({
-            agentId: agent_id,
-            body,
-            initialize:
-              hasAgentWebEnabledRequest(body) &&
-              normalizeAgentWebEnabled(body.web_enabled ?? body.webEnabled),
-            allowMissingDisabledNoop: true,
-          });
-        }
-      } catch (err) {
-        return respond(res, 400, { error: err.message });
-      }
       const childSessionId = randomUUID();
       const runtimeCapabilityGrant = buildLiveSessionRuntimeCapabilityGrant({
         sessionId: childSessionId,
@@ -18439,20 +18509,6 @@ const server = createServer(async (req, res) => {
 
       const sessionRuntimeCapabilities =
         resolveRuntimeCapabilitiesForSessionStart(resolved.config, body);
-      try {
-        if (hasWebsiteConfigUpdate(body)) {
-          persistBrowserRootWebsiteSettings({
-            agentId: agent_id,
-            body,
-            initialize:
-              hasAgentWebEnabledRequest(body) &&
-              normalizeAgentWebEnabled(body.web_enabled ?? body.webEnabled),
-            allowMissingDisabledNoop: true,
-          });
-        }
-      } catch (err) {
-        return respond(res, 400, { error: err.message });
-      }
       const runtimeCapabilityGrant = buildLiveSessionRuntimeCapabilityGrant({
         sessionId: sourceSessionId,
         agentId: agent_id,

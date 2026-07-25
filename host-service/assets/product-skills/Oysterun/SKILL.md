@@ -1,3 +1,8 @@
+---
+name: oysterun
+description: Use as the aggregate index for Oysterun product skills installed by Host. Route operations to the specific sessions, session-chat, context, scheduler, mail, notifications, website, or Telegram module skill.
+---
+
 # Oysterun
 
 <!-- oysterun-skill-set: true -->
@@ -28,3 +33,7 @@ can insert stable relative paths such as:
 
 Do not remove the ownership marker above. The Host refuses to overwrite an
 existing `Oysterun` provider skill folder unless this marker is present.
+
+After selecting a module, read and follow that module's `SKILL.md`. The
+aggregate is only a discovery and routing index; it does not replace any
+module-specific safety, authorization, confirmation, or command contract.

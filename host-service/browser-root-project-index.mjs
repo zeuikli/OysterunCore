@@ -7,7 +7,7 @@ import {
   rmSync,
   watch,
 } from "fs";
-import { basename, join, relative, resolve } from "path";
+import { basename, dirname, join, relative, resolve } from "path";
 import { resolveDefaultBrowsePath } from "./config.mjs";
 
 export const BROWSER_ROOT_PROJECT_INDEX_SCHEMA =
@@ -497,6 +497,132 @@ export class BrowserRootProjectIndex {
 
   resolveProjectFolder(projectId, options = {}) {
     return this.resolveProject(projectId, options).agent_folder;
+  }
+
+  resolveProjectForFolder(folderPath, { allowInvalid = true } = {}) {
+    const normalizedFolder = normalizeString(folderPath);
+    if (!normalizedFolder) throw new Error("agent_folder required");
+    const realFolder = realpathSync(normalizedFolder);
+    const matches = (this.snapshot.projects || []).filter(
+      (project) => project.agent_folder === realFolder
+    );
+    if (matches.length === 0) {
+      const err = new Error(
+        `Folder is not a Browser Root project: ${realFolder}`
+      );
+      err.code = "browser_root_project_not_found";
+      throw err;
+    }
+    if (matches.length > 1 || matches[0].conflict === true) {
+      const err = new Error(
+        `Browser Root project folder is ambiguous: ${realFolder}`
+      );
+      err.code = "browser_root_project_id_collision";
+      throw err;
+    }
+    if (!allowInvalid && matches[0].status !== "ready") {
+      const err = new Error(`Browser Root project is invalid: ${realFolder}`);
+      err.code = "browser_root_project_invalid";
+      throw err;
+    }
+    return cloneJson(matches[0]);
+  }
+
+  resolveWebsiteProjectForFolder(
+    folderPath,
+    { allowInvalid = true, allowUninitialized = true } = {}
+  ) {
+    try {
+      return {
+        ...this.resolveProjectForFolder(folderPath, { allowInvalid }),
+        browser_root_initialized: true,
+        browser_root_initializable: true,
+      };
+    } catch (err) {
+      if (
+        err?.code !== "browser_root_project_not_found" ||
+        allowUninitialized !== true
+      ) {
+        throw err;
+      }
+    }
+
+    const normalizedFolder = normalizeString(folderPath);
+    if (!normalizedFolder) throw new Error("agent_folder required");
+    const requestedFolder = resolve(normalizedFolder);
+    const requestedStats = lstatSync(requestedFolder, { throwIfNoEntry: false });
+    const realRoot = normalizeString(this.snapshot.root);
+    if (
+      !realRoot ||
+      !requestedStats?.isDirectory() ||
+      requestedStats.isSymbolicLink()
+    ) {
+      const err = new Error(
+        `Folder is not an initializable Browser Root project: ${requestedFolder}`
+      );
+      err.code = "browser_root_project_not_found";
+      throw err;
+    }
+
+    const realFolder = realpathSync(requestedFolder);
+    if (dirname(realFolder) !== realRoot) {
+      const err = new Error(
+        `Folder is not a direct child of Default Browse Root: ${realFolder}`
+      );
+      err.code = "browser_root_project_not_found";
+      throw err;
+    }
+
+    const oysterunDir = join(realFolder, ".oysterun");
+    const oysterunStats = lstatSync(oysterunDir, { throwIfNoEntry: false });
+    if (
+      oysterunStats &&
+      (!oysterunStats.isDirectory() || oysterunStats.isSymbolicLink())
+    ) {
+      const err = new Error(
+        `Browser Root project marker is not an initializable physical directory: ${oysterunDir}`
+      );
+      err.code = "browser_root_project_not_found";
+      throw err;
+    }
+
+    const displayName = basename(realFolder);
+    const projectId = deriveBrowserRootProjectId(displayName);
+    const sameIdProjects = (this.snapshot.projects || []).filter(
+      (project) => project.project_id === projectId
+    );
+    if (sameIdProjects.length > 0) {
+      const err = new Error(
+        `Browser Root project id would be ambiguous after initialization: ${projectId}`
+      );
+      err.code = "browser_root_project_id_collision";
+      throw err;
+    }
+
+    return {
+      project_id: projectId,
+      agent_id: projectId,
+      display_name: displayName,
+      agent_folder: realFolder,
+      oysterun_dir: oysterunDir,
+      source: "browser_root_initializable",
+      status: "initializable",
+      conflict: false,
+      diagnostics: [],
+      markers: {
+        config: { present: false, valid: null, error: null },
+        local: { present: false },
+        schedulers: { present: false, valid: null, error: null },
+        loops: { present: false, valid: null, error: null },
+        site: { present: false, index_present: false },
+        provider_skills: {
+          claude: isPhysicalDirectory(join(realFolder, ".claude", "skills")),
+          codex: isPhysicalDirectory(join(realFolder, ".codex", "skills")),
+        },
+      },
+      browser_root_initialized: false,
+      browser_root_initializable: true,
+    };
   }
 
   getLifecycleState() {

@@ -3751,6 +3751,7 @@ export class SessionManager extends EventEmitter {
         provider: oysterunProviderSkillInstall.provider,
         target_root: oysterunProviderSkillInstall.target_root,
         skill_set_target: oysterunProviderSkillInstall.skill_set_target,
+        source_validation: oysterunProviderSkillInstall.source_validation,
         installed_now: oysterunProviderSkillInstall.installed_now === true,
         reason: oysterunProviderSkillInstall.reason,
         file_count: Array.isArray(oysterunProviderSkillInstall.copied)
